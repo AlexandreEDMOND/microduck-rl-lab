@@ -83,6 +83,24 @@ def test_director_can_reset_and_issue_a_command(tmp_path: Path) -> None:
     assert director.status().phase == "walk_obstacle_entry"
 
 
+def test_walk_only_director_stops_at_first_target(tmp_path: Path) -> None:
+    paths = {}
+    for name in ("walking",):
+        path = tmp_path / f"{name}.onnx"
+        make_constant_policy(path)
+        paths[name] = path
+    model = mujoco.MjModel.from_xml_path(str(SCENE_PATH))
+    data = mujoco.MjData(model)
+    suite = PolicySuite(model, data, paths)
+    director = MissionDirector(suite, MissionConfig.load(MISSION_PATH), walk_only=True)
+    director.reset_scene()
+    adr = suite.trunk_qpos_adr
+    data.qpos[adr : adr + 2] = MissionConfig.load(MISSION_PATH).waypoints["obstacle_entry"]
+    mujoco.mj_forward(model, data)
+    director.tick()
+    assert director.status().phase == "finish"
+
+
 def test_wrap_angle_is_bounded() -> None:
     assert -np.pi <= wrap_angle(7.0) <= np.pi
     assert abs(wrap_angle(np.pi + 0.2) + np.pi - 0.2) < 1e-9

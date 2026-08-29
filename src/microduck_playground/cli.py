@@ -249,6 +249,7 @@ def validate_and_demo(args: argparse.Namespace, specs: list[SkillSpec]) -> int:
         max_seconds=args.max_seconds,
         viewer=args.viewer,
         report_path=report_path,
+        walk_only=getattr(args, "skill", "all") == "walking",
     )
     print(json.dumps(output, indent=2))
     return 0 if output["success"] else 1
@@ -314,9 +315,10 @@ def main() -> int:
         export(_selected_specs(specs, args.skill), args.dry_run)
         return 0
     if args.command in {"validate", "demo"}:
-        if args.skill != "all":
-            raise SystemExit("validate/demo run the complete mission; use --skill all")
-        return validate_and_demo(args, list(specs.values()))
+        if args.skill not in {"all", "walking"}:
+            raise SystemExit("validate/demo support --skill walking or --skill all")
+        selected = list(specs.values()) if args.skill == "all" else [specs["walking"]]
+        return validate_and_demo(args, selected)
     selected = list(specs.values())
     train(selected, smoke=args.smoke, online=args.online, dry_run=args.dry_run)
     if args.smoke:

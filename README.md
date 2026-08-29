@@ -17,6 +17,21 @@ uv sync
 uv run microduck-playground train --skill all --smoke
 ```
 
+### Première étape : vidéo de marche
+
+Pour valider rapidement la chaîne entraînement → export → vidéo, commencez par
+la policy de marche seule :
+
+```bash
+uv run microduck-playground train --skill walking
+uv run microduck-playground export --skill walking
+MUJOCO_GL=egl uv run microduck-playground demo --skill walking \
+  --record media/microduck-walking.mp4
+```
+
+La démo courte s’arrête à la première cible. Une fois les cinq policies
+entraînées, `--skill all` rejoue le parcours complet.
+
 Train the five official tasks with the initial playground budgets, export the
 normalised ONNX policies, and validate the mission:
 

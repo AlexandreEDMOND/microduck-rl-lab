@@ -76,11 +76,12 @@ class MissionDirector:
         "walk_kick",
     )
 
-    def __init__(self, suite: PolicySuite, config: MissionConfig):
+    def __init__(self, suite: PolicySuite, config: MissionConfig, *, walk_only: bool = False):
         self.suite = suite
         self.model = suite.model
         self.data = suite.data
         self.config = config
+        self.walk_only = walk_only
         self.phase = "walk_obstacle_entry"
         self.elapsed_s = 0.0
         self.total_elapsed_s = 0.0
@@ -218,6 +219,9 @@ class MissionDirector:
         self.message = message
 
     def _advance_walk(self) -> None:
+        if self.walk_only and self.phase == "walk_obstacle_entry":
+            self._set_phase("finish", "walk target reached")
+            return
         next_phase = {
             "walk_obstacle_entry": "walk_obstacle_detour",
             "walk_obstacle_detour": "walk_sit",

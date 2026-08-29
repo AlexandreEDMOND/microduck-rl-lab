@@ -100,12 +100,13 @@ def run_demo(
     max_seconds: float = 60.0,
     viewer: bool = False,
     report_path: Path | None = None,
+    walk_only: bool = False,
 ) -> dict[str, object]:
     model = mujoco.MjModel.from_xml_path(str(SCENE_PATH))
     model.opt.timestep = SIM_DT
     data = mujoco.MjData(model)
     suite = PolicySuite(model, data, policy_paths)
-    mission = MissionDirector(suite, MissionConfig.load(mission_path))
+    mission = MissionDirector(suite, MissionConfig.load(mission_path), walk_only=walk_only)
     mission.reset_scene()
 
     writer = VideoWriter(record_path, width, height, fps) if record_path else None
