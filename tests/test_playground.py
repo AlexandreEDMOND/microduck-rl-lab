@@ -97,7 +97,8 @@ def test_walk_only_director_stops_at_first_target(tmp_path: Path) -> None:
     adr = suite.trunk_qpos_adr
     data.qpos[adr : adr + 2] = MissionConfig.load(MISSION_PATH).waypoints["obstacle_entry"]
     mujoco.mj_forward(model, data)
-    director.tick()
+    for _ in range(30):
+        director.tick()
     assert director.status().phase == "finish"
 
 

@@ -32,6 +32,22 @@ MUJOCO_GL=egl uv run microduck-playground demo --skill walking \
 La démo courte s’arrête à la première cible. Une fois les cinq policies
 entraînées, `--skill all` rejoue le parcours complet.
 
+Vidéo obtenue avec le checkpoint de marche :
+
+<video controls muted loop width="720">
+  <source src="media/microduck-walking.mp4" type="video/mp4">
+  Votre navigateur ne prend pas en charge la lecture vidéo.
+</video>
+
+[Télécharger la vidéo MP4](media/microduck-walking.mp4)
+
+Cette première vidéo utilise le checkpoint intermédiaire `model_250.pt` ; le
+run peut continuer avec :
+
+```bash
+uv run microduck-playground train --skill walking --resume --iterations 500
+```
+
 Train the five official tasks with the initial playground budgets, export the
 normalised ONNX policies, and validate the mission:
 

@@ -112,6 +112,9 @@ def run_demo(
     writer = VideoWriter(record_path, width, height, fps) if record_path else None
     renderer = mujoco.Renderer(model, height=height, width=width) if writer else None
     camera = _camera(model) if renderer else None
+    if camera and walk_only:
+        camera.distance = 2.3
+        camera.lookat[:] = [-1.25, -0.50, 0.12]
     next_frame_s = 0.0
     sim_time = 0.0
     next_log_s = 0.0

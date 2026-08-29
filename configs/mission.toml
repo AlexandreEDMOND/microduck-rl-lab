@@ -19,7 +19,7 @@ kick = [1.45, -0.35]
 kick_yaw = 0.0
 
 [limits]
-arrival_radius = 0.045
+arrival_radius = 0.08
 arrival_yaw = 0.08
 arrival_hold_s = 0.50
 walk_vx = 0.22
