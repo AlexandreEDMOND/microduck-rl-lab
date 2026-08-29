@@ -1,0 +1,42 @@
+<mujoco model="microduck_skill_playground">
+    <!-- Kept beside the official XMLs so their meshdir=assets remains valid. -->
+    <include file="robot_allcollisions.xml" />
+    <include file="ball.xml" />
+
+    <option timestep="0.005" gravity="0 0 -9.81" />
+
+    <visual>
+        <headlight diffuse="0.75 0.75 0.75" ambient="0.30 0.30 0.30" specular="0 0 0" />
+        <rgba haze="0.10 0.16 0.24 1" />
+        <global azimuth="135" elevation="-18" offwidth="1920" offheight="1080" />
+    </visual>
+
+    <asset>
+        <texture type="skybox" builtin="gradient" rgb1="0.20 0.38 0.62" rgb2="0.03 0.05 0.10" width="512" height="2048" />
+        <texture type="2d" name="playground_floor" builtin="checker" mark="edge" rgb1="0.12 0.16 0.22" rgb2="0.08 0.10 0.15" markrgb="0.35 0.45 0.60" width="300" height="300" />
+        <material name="floor_material" texture="playground_floor" texuniform="true" texrepeat="12 7" reflectance="0.15" />
+        <material name="obstacle_material" rgba="0.90 0.18 0.10 1" />
+        <material name="walk_pad_material" rgba="0.15 0.55 0.95 0.75" />
+        <material name="sit_pad_material" rgba="0.72 0.28 0.92 0.80" />
+        <material name="pick_pad_material" rgba="0.10 0.78 0.42 0.80" />
+        <material name="roll_pad_material" rgba="0.95 0.55 0.08 0.80" />
+        <material name="kick_pad_material" rgba="0.95 0.20 0.48 0.80" />
+        <material name="goal_material" rgba="0.98 0.82 0.12 0.85" />
+    </asset>
+
+    <worldbody>
+        <light name="key_light" pos="0 0 3.0" dir="0 0 -1" directional="true" />
+        <geom name="floor" type="plane" size="0 0 0.05" pos="0 0 0" material="floor_material" />
+
+        <!-- One physical obstacle; pads and route markers are visual-only. -->
+        <geom name="playground_obstacle" type="cylinder" pos="-0.85 -0.20 0.125" size="0.18 0.125" material="obstacle_material" />
+        <geom name="walk_target" type="cylinder" pos="-1.05 -0.50 0.003" size="0.11 0.003" material="walk_pad_material" contype="0" conaffinity="0" />
+        <geom name="sit_pad" type="cylinder" pos="-0.25 -0.50 0.004" size="0.14 0.004" material="sit_pad_material" contype="0" conaffinity="0" />
+        <geom name="pick_pad" type="cylinder" pos="0.35 0.10 0.005" size="0.14 0.005" material="pick_pad_material" contype="0" conaffinity="0" />
+        <geom name="roll_pad" type="box" pos="0.90 0.10 0.006" size="0.28 0.20 0.006" material="roll_pad_material" contype="0" conaffinity="0" />
+        <geom name="kick_pad" type="cylinder" pos="1.45 -0.35 0.004" size="0.15 0.004" material="kick_pad_material" contype="0" conaffinity="0" />
+        <geom name="kick_goal_left" type="box" pos="2.10 -0.55 0.16" size="0.025 0.025 0.16" material="goal_material" contype="0" conaffinity="0" />
+        <geom name="kick_goal_right" type="box" pos="2.10 -0.15 0.16" size="0.025 0.025 0.16" material="goal_material" contype="0" conaffinity="0" />
+        <geom name="kick_goal_bar" type="box" pos="2.10 -0.35 0.32" size="0.025 0.225 0.025" material="goal_material" contype="0" conaffinity="0" />
+    </worldbody>
+</mujoco>

@@ -1,0 +1,32 @@
+# Policies are intentionally kept in the official task family. The playground
+# adds composition and evaluation; it does not change the upstream rewards.
+
+[walking]
+task_id = "Mjlab-Velocity-Flat-MicroDuck"
+initial_iterations = 3000
+max_iterations = 50000
+onnx = "walking.onnx"
+
+[sitstand]
+task_id = "Mjlab-SitStand-Flat-MicroDuck"
+initial_iterations = 3500
+max_iterations = 15000
+onnx = "sitstand.onnx"
+
+[ground_pick]
+task_id = "Mjlab-GroundPick-Flat-MicroDuck"
+initial_iterations = 3000
+max_iterations = 20000
+onnx = "ground_pick.onnx"
+
+[roulade]
+task_id = "Mjlab-Roulade-Flat-MicroDuck"
+initial_iterations = 7000
+max_iterations = 10000
+onnx = "roulade.onnx"
+
+[kick_right]
+task_id = "Mjlab-BallKick-Flat-MicroDuck"
+initial_iterations = 2500
+max_iterations = 10000
+onnx = "kick_right.onnx"

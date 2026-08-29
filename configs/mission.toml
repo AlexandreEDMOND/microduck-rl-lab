@@ -1,0 +1,34 @@
+# Coordinates are in metres, world frame. x is forward in the initial view and
+# y is left. Pads are visual-only; the obstacle is the only course object that
+# can collide with the robot.
+
+[scene]
+start = [-1.60, -0.50]
+start_yaw = 0.0
+obstacle = [-0.85, -0.20]
+obstacle_radius = 0.18
+obstacle_height = 0.25
+
+[waypoints]
+obstacle_entry = [-1.05, -0.50]
+obstacle_detour = [-0.85, -0.55]
+sit = [-0.25, -0.50]
+ground_pick = [0.35, 0.10]
+roll = [0.90, 0.10]
+kick = [1.45, -0.35]
+kick_yaw = 0.0
+
+[limits]
+arrival_radius = 0.045
+arrival_yaw = 0.08
+arrival_hold_s = 0.50
+walk_vx = 0.22
+walk_vy = 0.12
+walk_vyaw = 1.0
+phase_period_s = 4.0
+sit_timeout_s = 6.0
+ground_pick_timeout_s = 5.0
+roulade_duration_s = 2.0
+roulade_timeout_s = 6.0
+kick_duration_s = 3.0
+finish_hold_s = 2.0

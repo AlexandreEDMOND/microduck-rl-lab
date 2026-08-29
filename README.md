@@ -1,4 +1,68 @@
-# Microduck RL
+# MicroDuck Skill Playground
+
+This repository is a small simulation project built on the official
+[microduck_rl](https://github.com/pollen-robotics/microduck_rl) environments.
+It retrains five skills and composes them in one automatic MuJoCo course:
+walking around an obstacle, sit/stand, ground pick, forward roll, and a
+right-foot ball kick. The obstacle route uses simulator ground truth on
+purpose; this is a visual choreography, not a camera or ToF perception system.
+
+## Playground quickstart
+
+Requires Python 3.12, CUDA and `uv`. The first setup downloads the MuJoCo Warp
+and PyTorch wheels:
+
+```bash
+uv sync
+uv run microduck-playground train --skill all --smoke
+```
+
+Train the five official tasks with the initial playground budgets, export the
+normalised ONNX policies, and validate the mission:
+
+```bash
+uv run microduck-playground train --skill all
+uv run microduck-playground export --skill all
+MUJOCO_GL=egl uv run microduck-playground validate
+```
+
+The one-command pipeline runs those stages in order:
+
+```bash
+uv run microduck-playground pipeline --all
+```
+
+To keep training in 500-iteration increments until the complete mission
+validates (or a skill reaches its configured cap), add `--until-valid`:
+
+```bash
+uv run microduck-playground pipeline --all --until-valid
+```
+
+Record the automatic course as an MP4 (or add `--viewer` for an interactive
+MuJoCo window):
+
+```bash
+MUJOCO_GL=egl uv run microduck-playground demo \
+  --record artifacts/microduck-skill-playground.mp4
+```
+
+Training logs and generated models live under `logs/` and `artifacts/` and are
+ignored by Git. `configs/skills.toml` contains the task mapping and training
+budgets; `configs/mission.toml` contains the course coordinates and transition
+thresholds. To resume one skill manually, use
+`uv run microduck-playground train --skill <name> --resume --iterations 500`,
+then re-export and validate again. The pipeline never silently substitutes a
+pretrained model.
+
+The implementation follows the upstream 61-dimensional observation contract,
+so the ONNX policies can be hot-swapped by the same mechanism as the official
+runtime. The scene stays beside the official MJCF files because their meshes
+use a relative `meshdir`.
+
+---
+
+# Official Microduck RL reference
 
 <img width="2215" height="884" alt="image" src="https://github.com/user-attachments/assets/5db7cc83-b3ce-4f7c-83f0-0572a63baed7" />
 
