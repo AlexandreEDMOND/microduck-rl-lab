@@ -6782,6 +6782,547 @@ def _roulade_completion_gate(
     return gate
 
 
+# ==============================================================================
+# Salto (front flip) episode automaton — T2.1
+# ==============================================================================
+#
+# Unlike the roulade accumulator above, a salto earns rotation only while the
+# robot is airborne.  The automaton is deliberately latch-based: a transient
+# sensor contact cannot erase a fact already observed during the episode, and
+# a reward term can call it more than once in one control step without double
+# integrating angular velocity.
+SALTO_PHASE_READY = 0
+SALTO_PHASE_SUPPORT = 1
+SALTO_PHASE_AIRBORNE = 2
+SALTO_PHASE_CONTACT = 3
+SALTO_PHASE_STABLE = 4
+SALTO_PHASE_INVALID = 5
+
+_SALTO_SUPPORT_SENSOR = "robot_ground_contact"
+_SALTO_FEET_SENSOR = "feet_ground_contact"
+_SALTO_NONFOOT_SENSOR = "nonfoot_ground_contact"
+_SALTO_HEAD_SENSOR = "head_ground_contact"
+
+
+def _sensor_contact_mask(
+    env: ManagerBasedRlEnv,
+    sensor_name: str,
+    *,
+    require_all: bool = False,
+) -> torch.Tensor | None:
+    """Return per-environment contact, optionally requiring every sensor slot."""
+    if sensor_name not in env.scene.sensors:
+        return None
+    found = env.scene.sensors[sensor_name].data.found
+    contacts = found.reshape(found.shape[0], -1) > 0
+    return contacts.all(dim=-1) if require_all else contacts.any(dim=-1)
+
+
+def _salto_state(env: ManagerBasedRlEnv) -> dict[str, torch.Tensor]:
+    """Allocate and return the per-environment T2.1 latches."""
+    if not hasattr(env, "_salto_phase"):
+        device = env.device
+        n = env.num_envs
+        env._salto_phase = torch.full(
+            (n,), SALTO_PHASE_READY, dtype=torch.long, device=device
+        )
+        env._salto_seen = torch.zeros(n, dtype=torch.bool, device=device)
+        env._salto_initial_support = torch.zeros(n, dtype=torch.bool, device=device)
+        env._salto_takeoff = torch.zeros(n, dtype=torch.bool, device=device)
+        env._salto_airborne = torch.zeros(n, dtype=torch.bool, device=device)
+        env._salto_landing_contact = torch.zeros(n, dtype=torch.bool, device=device)
+        env._salto_feet_contact = torch.zeros(n, dtype=torch.bool, device=device)
+        env._salto_feet_first = torch.zeros(n, dtype=torch.bool, device=device)
+        env._salto_invalid_contact = torch.zeros(n, dtype=torch.bool, device=device)
+        env._salto_rotation_rad = torch.zeros(n, dtype=torch.float32, device=device)
+        env._salto_max_rotation_rad = torch.zeros(n, dtype=torch.float32, device=device)
+        env._salto_paid_rotation_rad = torch.zeros(n, dtype=torch.float32, device=device)
+        env._salto_rotation_complete = torch.zeros(n, dtype=torch.bool, device=device)
+        env._salto_takeoff_height_frontier = torch.zeros(n, dtype=torch.float32, device=device)
+        env._salto_takeoff_height_paid = torch.zeros(n, dtype=torch.float32, device=device)
+        env._salto_takeoff_height_progress_m = torch.zeros(
+            n, dtype=torch.float32, device=device
+        )
+        env._salto_takeoff_position_xy = torch.zeros(n, 2, dtype=torch.float32, device=device)
+        env._salto_takeoff_lateral_axis = torch.zeros(n, 2, dtype=torch.float32, device=device)
+        env._salto_takeoff_lateral_axis[:, 1] = 1.0
+        env._salto_takeoff_event = torch.zeros(n, dtype=torch.bool, device=device)
+        env._salto_landing_event = torch.zeros(n, dtype=torch.bool, device=device)
+        env._salto_previous_vz = torch.zeros(n, dtype=torch.float32, device=device)
+        env._salto_vertical_accel = torch.zeros(n, dtype=torch.float32, device=device)
+        env._salto_landing_score_frontier = torch.zeros(
+            n, dtype=torch.float32, device=device
+        )
+        env._salto_stable_steps = torch.zeros(n, dtype=torch.long, device=device)
+        env._salto_stable_landing = torch.zeros(n, dtype=torch.bool, device=device)
+        env._salto_last_update_step = torch.full(
+            (n,), -1, dtype=torch.long, device=device
+        )
+    return {
+        "phase": env._salto_phase,
+        "seen": env._salto_seen,
+        "initial_support": env._salto_initial_support,
+        "takeoff": env._salto_takeoff,
+        "airborne": env._salto_airborne,
+        "landing_contact": env._salto_landing_contact,
+        "feet_contact": env._salto_feet_contact,
+        "feet_first": env._salto_feet_first,
+        "invalid_contact": env._salto_invalid_contact,
+        "rotation_rad": env._salto_rotation_rad,
+        "max_rotation_rad": env._salto_max_rotation_rad,
+        "paid_rotation_rad": env._salto_paid_rotation_rad,
+        "rotation_complete": env._salto_rotation_complete,
+        "takeoff_height_frontier": env._salto_takeoff_height_frontier,
+        "takeoff_height_paid": env._salto_takeoff_height_paid,
+        "takeoff_height_progress_m": env._salto_takeoff_height_progress_m,
+        "takeoff_position_xy": env._salto_takeoff_position_xy,
+        "takeoff_lateral_axis": env._salto_takeoff_lateral_axis,
+        "takeoff_event": env._salto_takeoff_event,
+        "landing_event": env._salto_landing_event,
+        "previous_vz": env._salto_previous_vz,
+        "vertical_accel": env._salto_vertical_accel,
+        "landing_score_frontier": env._salto_landing_score_frontier,
+        "stable_steps": env._salto_stable_steps,
+        "stable_landing": env._salto_stable_landing,
+        "last_update_step": env._salto_last_update_step,
+    }
+
+
+def reset_salto_state(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor | None = None,
+) -> None:
+    """Reset all T2.1 latches for the selected environments."""
+    state = _salto_state(env)
+    if env_ids is None:
+        env_ids = torch.arange(env.num_envs, device=env.device, dtype=torch.long)
+    else:
+        env_ids = env_ids.to(env.device, dtype=torch.long)
+    if len(env_ids) == 0:
+        return
+
+    bool_fields = (
+        "seen",
+        "initial_support",
+        "takeoff",
+        "airborne",
+        "landing_contact",
+        "feet_contact",
+        "feet_first",
+        "invalid_contact",
+        "rotation_complete",
+        "stable_landing",
+        "takeoff_event",
+        "landing_event",
+    )
+    for name in bool_fields:
+        state[name][env_ids] = False
+    for name in (
+        "rotation_rad",
+        "max_rotation_rad",
+        "paid_rotation_rad",
+        "takeoff_height_frontier",
+        "takeoff_height_paid",
+        "takeoff_height_progress_m",
+        "previous_vz",
+        "vertical_accel",
+        "landing_score_frontier",
+    ):
+        state[name][env_ids] = 0.0
+    state["takeoff_position_xy"][env_ids] = 0.0
+    state["takeoff_lateral_axis"][env_ids] = torch.tensor(
+        (0.0, 1.0), device=env.device
+    )
+    state["phase"][env_ids] = SALTO_PHASE_READY
+    state["stable_steps"][env_ids] = 0
+    state["last_update_step"][env_ids] = -1
+
+
+def get_salto_state(env: ManagerBasedRlEnv) -> dict[str, torch.Tensor]:
+    """Expose the live T2.1 state for diagnostics and headless evaluation."""
+    return _salto_state(env)
+
+
+def salto_state_machine(
+    env: ManagerBasedRlEnv,
+    target_rotation_rad: float = 2.0 * math.pi,
+    landing_tilt_deg: float = 30.0,
+    landing_linear_speed: float = 0.50,
+    landing_angular_speed: float = 4.0,
+    stable_landing_steps: int = 3,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Update T2.1 latches and return a zero reward placeholder for T2.2.
+
+    State transitions are driven by contact sensors and the measured trunk
+    state.  ``robot_ground_contact`` is the support signal; the salto config
+    additionally supplies ``nonfoot_ground_contact`` so a trunk/head impact is
+    distinguishable from a feet-first landing.  Rotation integrates positive
+    body-frame forward pitch only while no ground support is present.
+    """
+    state = _salto_state(env)
+    step = int(env.common_step_counter)
+    active = state["last_update_step"] != step
+    if not active.any():
+        return torch.zeros(env.num_envs, device=env.device)
+
+    asset = env.scene[asset_cfg.name]
+    feet = _sensor_contact_mask(env, _SALTO_FEET_SENSOR)
+    feet = (
+        torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+        if feet is None
+        else feet
+    )
+    both_feet = _sensor_contact_mask(env, _SALTO_FEET_SENSOR, require_all=True)
+    both_feet = (
+        torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+        if both_feet is None
+        else both_feet
+    )
+    support = _sensor_contact_mask(env, _SALTO_SUPPORT_SENSOR)
+    support = feet if support is None else support
+    nonfoot = _sensor_contact_mask(env, _SALTO_NONFOOT_SENSOR)
+    nonfoot = support & ~feet if nonfoot is None else nonfoot
+    head = _sensor_contact_mask(env, _SALTO_HEAD_SENSOR)
+    head = (
+        torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+        if head is None
+        else head
+    )
+
+    first_observation = active & ~state["seen"]
+    root_z = torch.nan_to_num(asset.data.root_link_pos_w[:, 2], nan=0.0)
+    root_xy = torch.nan_to_num(asset.data.root_link_pos_w[:, :2], nan=0.0)
+    root_quat = torch.nan_to_num(asset.data.root_link_quat_w, nan=0.0)
+    vz = torch.nan_to_num(asset.data.root_link_lin_vel_w[:, 2], nan=0.0)
+    if first_observation.any():
+        state["takeoff_height_frontier"][:] = torch.where(
+            first_observation, root_z, state["takeoff_height_frontier"]
+        )
+        # Establish the potential baseline at the measured spawn height.  The
+        # bootstrap must pay only later supported upward progress, not a
+        # constant one-off reward for merely spawning above z=0.
+        state["takeoff_height_paid"][:] = torch.where(
+            first_observation, root_z, state["takeoff_height_paid"]
+        )
+        state["previous_vz"][:] = torch.where(
+            first_observation, vz, state["previous_vz"]
+        )
+    prior_vz = torch.where(first_observation, vz, state["previous_vz"])
+    vertical_accel = (vz - prior_vz) / max(float(env.step_dt), 1.0e-6)
+    state["vertical_accel"][:] = torch.where(
+        active, vertical_accel, state["vertical_accel"]
+    )
+    state["takeoff_height_progress_m"][:] = torch.where(
+        active,
+        torch.zeros_like(state["takeoff_height_progress_m"]),
+        state["takeoff_height_progress_m"],
+    )
+
+    state["seen"] |= first_observation
+    state["initial_support"][:] = torch.where(
+        first_observation, support, state["initial_support"]
+    )
+
+    takeoff_event = active & state["initial_support"] & ~support
+    state["takeoff"] |= takeoff_event
+    state["airborne"] |= active & state["takeoff"]
+    state["takeoff_event"][:] = torch.where(
+        active, takeoff_event, state["takeoff_event"]
+    )
+
+    pre_takeoff_support = (
+        active & state["initial_support"] & ~state["takeoff"] & support
+    )
+    previous_height_frontier = state["takeoff_height_frontier"].clone()
+    new_height_frontier = torch.maximum(previous_height_frontier, root_z)
+    state["takeoff_height_frontier"][:] = torch.where(
+        pre_takeoff_support, new_height_frontier, state["takeoff_height_frontier"]
+    )
+    state["takeoff_height_progress_m"][:] = torch.where(
+        pre_takeoff_support,
+        torch.clamp(new_height_frontier - previous_height_frontier, min=0.0),
+        torch.zeros_like(root_z),
+    )
+
+    yaw = torch.atan2(
+        2.0 * (root_quat[:, 0] * root_quat[:, 3] + root_quat[:, 1] * root_quat[:, 2]),
+        1.0 - 2.0 * (root_quat[:, 2].square() + root_quat[:, 3].square()),
+    )
+    lateral_axis = torch.stack((-torch.sin(yaw), torch.cos(yaw)), dim=-1)
+    state["takeoff_position_xy"][:] = torch.where(
+        takeoff_event.unsqueeze(-1), root_xy, state["takeoff_position_xy"]
+    )
+    state["takeoff_lateral_axis"][:] = torch.where(
+        takeoff_event.unsqueeze(-1), lateral_axis, state["takeoff_lateral_axis"]
+    )
+
+    landing_event = active & state["takeoff"] & ~state["landing_contact"] & support
+    state["landing_contact"] |= landing_event
+    state["landing_event"][:] = torch.where(
+        active, landing_event, state["landing_event"]
+    )
+
+    invalid_event = active & state["takeoff"] & support & (nonfoot | head)
+    state["invalid_contact"] |= invalid_event
+    state["feet_contact"] |= active & state["takeoff"] & feet
+    state["feet_first"] |= landing_event & feet & ~nonfoot & ~head
+
+    airborne_now = active & state["takeoff"] & ~state["landing_contact"] & ~support
+    omega = torch.nan_to_num(asset.data.root_link_ang_vel_b[:, 1], nan=0.0)
+    delta = torch.clamp(_ROULADE_FWD_SIGN * omega, min=0.0) * env.step_dt
+    state["rotation_rad"] += torch.where(airborne_now, delta, torch.zeros_like(delta))
+    state["max_rotation_rad"][:] = torch.maximum(
+        state["max_rotation_rad"], state["rotation_rad"]
+    )
+    state["rotation_complete"] |= (
+        active & (state["max_rotation_rad"] >= max(float(target_rotation_rad), 0.0))
+    )
+
+    state["previous_vz"][:] = torch.where(active, vz, state["previous_vz"])
+    quat = root_quat
+    tilt_cos = 1.0 - 2.0 * (quat[:, 1].square() + quat[:, 2].square())
+    upright = tilt_cos >= math.cos(math.radians(landing_tilt_deg))
+    lin_speed = torch.nan_to_num(asset.data.root_link_lin_vel_w, nan=0.0).norm(dim=-1)
+    ang_speed = torch.nan_to_num(asset.data.root_link_ang_vel_b, nan=0.0).norm(dim=-1)
+    stable_candidate = (
+        active
+        & state["landing_contact"]
+        & both_feet
+        & ~state["invalid_contact"]
+        & state["rotation_complete"]
+        & upright
+        & (lin_speed <= landing_linear_speed)
+        & (ang_speed <= landing_angular_speed)
+    )
+    state["stable_steps"][:] = torch.where(
+        active,
+        torch.where(
+            stable_candidate,
+            state["stable_steps"] + 1,
+            torch.zeros_like(state["stable_steps"]),
+        ),
+        state["stable_steps"],
+    )
+    required_steps = max(int(stable_landing_steps), 1)
+    state["stable_landing"] |= active & (
+        state["stable_steps"] >= required_steps
+    )
+
+    phase = state["phase"]
+    phase = torch.where(
+        active & first_observation & support,
+        torch.full_like(phase, SALTO_PHASE_SUPPORT),
+        phase,
+    )
+    phase = torch.where(
+        active & state["takeoff"] & ~state["landing_contact"] & ~support,
+        torch.full_like(phase, SALTO_PHASE_AIRBORNE),
+        phase,
+    )
+    phase = torch.where(
+        active & landing_event & ~invalid_event,
+        torch.full_like(phase, SALTO_PHASE_CONTACT),
+        phase,
+    )
+    phase = torch.where(
+        active & state["stable_landing"],
+        torch.full_like(phase, SALTO_PHASE_STABLE),
+        phase,
+    )
+    # INVALID is terminal and must dominate a previously latched stable state
+    # if a later body/head contact is observed before the episode reset.
+    phase = torch.where(
+        active & state["invalid_contact"],
+        torch.full_like(phase, SALTO_PHASE_INVALID),
+        phase,
+    )
+    state["phase"][:] = phase
+    state["last_update_step"][:] = torch.where(
+        active,
+        torch.full_like(state["last_update_step"], step),
+        state["last_update_step"],
+    )
+    return torch.zeros(env.num_envs, device=env.device)
+
+
+def salto_rotation_progress(
+    env: ManagerBasedRlEnv,
+    target_rotation_rad: float = 2.0 * math.pi,
+    max_paid_rate: float = 5.0,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Pay the capped potential increment of airborne forward rotation once."""
+    salto_state_machine(env, target_rotation_rad=target_rotation_rad, asset_cfg=asset_cfg)
+    state = _salto_state(env)
+    target = max(float(target_rotation_rad), 1.0e-6)
+    frontier = torch.clamp(state["max_rotation_rad"], min=0.0, max=target)
+    paid = torch.clamp(state["paid_rotation_rad"], min=0.0, max=target)
+    delta = torch.clamp(frontier - paid, min=0.0, max=max_paid_rate * env.step_dt)
+    state["paid_rotation_rad"][:] = torch.maximum(paid, frontier)
+    return delta / (env.step_dt * target)
+
+
+def salto_takeoff_bootstrap(
+    env: ManagerBasedRlEnv,
+    max_height_rate: float = 0.12,
+    height_normalizer: float = 0.04,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Pay only new supported upward-height potential before takeoff.
+
+    The frontier is monotonic, so rocking up and down cannot farm this signal.
+    Once support is lost the term is closed permanently for that episode.
+    """
+    salto_state_machine(env, asset_cfg=asset_cfg)
+    state = _salto_state(env)
+    pre_takeoff = (
+        state["initial_support"] & ~state["takeoff"] & ~state["invalid_contact"]
+    )
+    frontier = state["takeoff_height_frontier"]
+    paid = state["takeoff_height_paid"]
+    delta = torch.clamp(frontier - paid, min=0.0, max=max_height_rate * env.step_dt)
+    delta = delta * pre_takeoff.float()
+    state["takeoff_height_paid"][:] = torch.where(pre_takeoff, frontier, paid)
+    return delta / max(float(height_normalizer), 1.0e-6)
+
+
+def _salto_landing_target(
+    env: ManagerBasedRlEnv,
+    asset: Entity,
+    target_overrides: Optional[dict],
+    target_override_factor: float,
+) -> torch.Tensor:
+    """Build a servo-view landing target from HOME and optional tuck values."""
+    target = _servo_default_joint_pos(env, asset).clone()
+    if target_overrides:
+        factor = float(np.clip(target_override_factor, 0.0, 1.0))
+        for idx, value in target_overrides.items():
+            target[:, idx] += factor * (float(value) - target[:, idx])
+    return target
+
+
+def salto_landing_composite(
+    env: ManagerBasedRlEnv,
+    target_height: float,
+    height_std: float,
+    upright_std: float,
+    pose_std: float,
+    joint_indices: list | tuple,
+    target_overrides: Optional[dict] = None,
+    target_override_factor: float = 1.0,
+    landing_floor_z: float = 0.0,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Pay the monotonic landing-potential improvement after valid contact.
+
+    The multiplicative score requires a completed rotation, feet-first contact,
+    upright trunk, target height and target pose.  Only increases over the
+    episode frontier are paid, avoiding a post-landing jackpot every step.
+    """
+    salto_state_machine(env, asset_cfg=asset_cfg)
+    state = _salto_state(env)
+    asset = env.scene[asset_cfg.name]
+    valid = (
+        state["rotation_complete"]
+        & state["landing_contact"]
+        & state["feet_first"]
+        & ~state["invalid_contact"]
+    )
+    z = torch.nan_to_num(asset.data.root_link_pos_w[:, 2], nan=landing_floor_z)
+    height_score = torch.exp(-((z - landing_floor_z - target_height) / height_std) ** 2)
+    quat = torch.nan_to_num(asset.data.root_link_quat_w, nan=0.0)
+    tilt_sq = 2.0 * (quat[:, 1].square() + quat[:, 2].square())
+    upright_score = torch.exp(-tilt_sq / (upright_std * upright_std))
+    target = _salto_landing_target(
+        env, asset, target_overrides, target_override_factor
+    )
+    joint_pos = _servo_joint_pos(env, asset)[:, joint_indices]
+    pose_error = ((joint_pos - target[:, joint_indices]) / pose_std).square().mean(dim=-1)
+    pose_score = torch.exp(-pose_error)
+    score = height_score * upright_score * pose_score * valid.float()
+    new_frontier = torch.maximum(state["landing_score_frontier"], score)
+    delta = torch.clamp(new_frontier - state["landing_score_frontier"], min=0.0)
+    state["landing_score_frontier"][:] = new_frontier
+    return delta
+
+
+def salto_impact_penalty(
+    env: ManagerBasedRlEnv,
+    impact_accel_cap: float = 100.0,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Return a self-negating impact cost on the first post-flight contact."""
+    salto_state_machine(env, asset_cfg=asset_cfg)
+    state = _salto_state(env)
+    # ``salto_state_machine`` updates ``previous_vz`` at the end of the step;
+    # use the snapshot it recorded before that update, otherwise every impact
+    # would be measured against the current velocity and evaluate to zero.
+    accel = torch.abs(state["vertical_accel"])
+    cost = torch.clamp(accel, min=0.0, max=max(float(impact_accel_cap), 0.0))
+    return -cost * state["landing_event"].float()
+
+
+def salto_arrival_damping(
+    env: ManagerBasedRlEnv,
+    tilt_full_deg: float = 20.0,
+    tilt_zero_deg: float = 45.0,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Penalize residual trunk angular velocity only after valid landing."""
+    salto_state_machine(env, asset_cfg=asset_cfg)
+    state = _salto_state(env)
+    asset = env.scene[asset_cfg.name]
+    quat = torch.nan_to_num(asset.data.root_link_quat_w, nan=0.0)
+    cos_tilt = 1.0 - 2.0 * (quat[:, 1].square() + quat[:, 2].square())
+    tilt_deg = torch.rad2deg(torch.acos(cos_tilt.clamp(-1.0, 1.0)))
+    t = torch.clamp(
+        (tilt_zero_deg - tilt_deg) / max(tilt_zero_deg - tilt_full_deg, 1.0e-6),
+        0.0,
+        1.0,
+    )
+    upright_gate = t * t * (3.0 - 2.0 * t)
+    valid_landing = (
+        state["landing_contact"]
+        & state["feet_first"]
+        & ~state["invalid_contact"]
+    )
+    omega = torch.nan_to_num(asset.data.root_link_ang_vel_b[:, :2], nan=0.0)
+    return omega.square().sum(dim=-1) * upright_gate * valid_landing.float()
+
+
+def salto_lateral_drift_penalty(
+    env: ManagerBasedRlEnv,
+    drift_std: float = 0.05,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Bounded lateral displacement cost during the airborne phase."""
+    salto_state_machine(env, asset_cfg=asset_cfg)
+    state = _salto_state(env)
+    asset = env.scene[asset_cfg.name]
+    airborne = state["phase"] == SALTO_PHASE_AIRBORNE
+    pos = torch.nan_to_num(asset.data.root_link_pos_w[:, :2], nan=0.0)
+    displacement = pos - state["takeoff_position_xy"]
+    lateral = (displacement * state["takeoff_lateral_axis"]).sum(dim=-1)
+    cost = torch.tanh((lateral / max(float(drift_std), 1.0e-6)).square())
+    return cost * airborne.float()
+
+
+def salto_out_of_plane_penalty(
+    env: ManagerBasedRlEnv,
+    omega_std: float = 4.0,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Bounded cost for roll-axis angular velocity outside the sagittal plane."""
+    salto_state_machine(env, asset_cfg=asset_cfg)
+    state = _salto_state(env)
+    asset = env.scene[asset_cfg.name]
+    airborne = state["phase"] == SALTO_PHASE_AIRBORNE
+    omega = torch.nan_to_num(asset.data.root_link_ang_vel_b[:, (0, 2)], nan=0.0)
+    cost = torch.tanh(omega.square().sum(dim=-1) / max(float(omega_std), 1.0e-6) ** 2)
+    return cost * airborne.float()
+
+
 def reset_roulade_state(
     env: ManagerBasedRlEnv,
     env_ids: torch.Tensor,
@@ -6797,14 +7338,22 @@ def reset_roulade_state(
     midroll_z_min: float = 0.05,
     midroll_z_max: float = 0.10,
     midroll_omega_range: tuple = (0.0, 0.0),
+    standing_overrides: Optional[dict] = None,
+    standing_override_factor: float = 1.0,
+    standing_joint_noise_std: float = 0.0,
     tuck_overrides: Optional[dict] = None,
     tuck_factor_range: tuple = (0.3, 1.0),
     joint_noise_std: float = 0.0,
+    add_env_origin: bool = False,
+    reset_salto_latches: bool = False,
 ):
     """Reset to a standing start or a mid-roll state (reverse curriculum).
 
     Standing bucket: upright (±standing_tilt_max pitch/roll noise), random yaw,
-    HOME joints (left from reset_robot_joints), z in [standing_z_min, _max].
+    HOME joints (left from reset_robot_joints), optionally lerped toward
+    ``standing_overrides`` by ``standing_override_factor``, z in
+    [standing_z_min, _max]. ``standing_joint_noise_std`` perturbs servo joints
+    after that pose is applied.
     ``forward_vel_range`` is the élan hook: a per-env forward base velocity
     (body x, mapped to world through the spawn yaw) sampled uniformly — 0 for
     a standstill roll, widen it later to train rolls out of a walk.
@@ -6816,11 +7365,21 @@ def reset_roulade_state(
     rotation accumulator is initialized to the spawn pitch so progress
     accounting (and the completion gates) stay consistent: a 170° spawn only
     gets paid for the remaining ~190°.
+
+    ``add_env_origin`` is used by generated-terrain variants. The historical
+    flat roulade reset writes z relative to the plane; when enabled, the
+    selected terrain origin z is added so standing and mid-roll offsets are
+    placed on a raised platform.
+
+    ``reset_salto_latches`` is enabled only by the salto variant, which shares
+    this reset helper with roulade but owns the T2.1 automaton.
     """
     if env_ids is None or len(env_ids) == 0:
         return
     env_ids = env_ids.to(env.device, dtype=torch.long)
     num = len(env_ids)
+    if reset_salto_latches:
+        reset_salto_state(env, env_ids)
     asset: Entity = env.scene[asset_cfg.name]
     accum, max_accum, paid = _roulade_state(env)
 
@@ -6853,12 +7412,32 @@ def reset_roulade_state(
     z_stand = torch.rand(num, device=env.device) * (standing_z_max - standing_z_min) + standing_z_min
     z_mid = torch.rand(num, device=env.device) * (midroll_z_max - midroll_z_min) + midroll_z_min
     new_z = torch.where(is_mid, z_mid, z_stand)
+    if add_env_origin:
+        new_z = new_z + env.scene.terrain.env_origins[env_ids, 2]
 
     env.sim.data.qpos[env_ids, 2] = new_z
     env.sim.data.qpos[env_ids, 3:7] = quat
     env.sim.data.qvel[env_ids, :6] = 0.0
 
     servo_ids = _servo_joint_ids(env, asset)
+
+    # Optional task-local standing pose.  The override keys are servo indices,
+    # then resolved through the model-aware mapping so backlash/passive joints
+    # remain correct.  Existing roulade tasks keep HOME via the default None.
+    stand_env_ids = env_ids[~is_mid]
+    if len(stand_env_ids) > 0 and standing_overrides:
+        factor = float(np.clip(standing_override_factor, 0.0, 1.0))
+        for jnt_idx, angle in standing_overrides.items():
+            col = 7 + servo_ids[jnt_idx]
+            home = env.sim.data.qpos[stand_env_ids, col]
+            env.sim.data.qpos[stand_env_ids, col] = home + factor * (angle - home)
+    if len(stand_env_ids) > 0 and standing_joint_noise_std > 0.0:
+        cols = torch.tensor([7 + j for j in servo_ids], device=env.device, dtype=torch.long)
+        noise = (
+            torch.randn(len(stand_env_ids), len(cols), device=env.device)
+            * standing_joint_noise_std
+        )
+        env.sim.data.qpos[stand_env_ids.unsqueeze(1), cols.unsqueeze(0)] += noise
 
     # Mid-roll joints: lerp HOME → tuck on the overridden joints, noise on all
     # servo joints (passive_* backlash hinges must stay at 0).
@@ -6892,7 +7471,6 @@ def reset_roulade_state(
 
     # Élan hook: forward base velocity for STANDING spawns, body x → world xy
     # through the spawn yaw. (0, 0) = standstill start, disabled.
-    stand_env_ids = env_ids[~is_mid]
     if len(stand_env_ids) > 0 and forward_vel_range[1] > 0.0:
         vx = (
             torch.rand(len(stand_env_ids), device=env.device)

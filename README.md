@@ -7,6 +7,33 @@ walking around an obstacle, sit/stand, ground pick, forward roll, and a
 right-foot ball kick. The obstacle route uses simulator ground truth on
 purpose; this is a visual choreography, not a camera or ToF perception system.
 
+## Current focus: learning a front salto
+
+The project is currently moving toward a front salto as its main research
+direction. Training starts on a raised take-off platform and progressively
+reduces the assistance. The policy keeps the same 61-dimensional actor
+observation and 14 actions as the other Microduck skills, so the train → test →
+export → CPU replay pipeline remains reusable when the objective changes.
+
+<img src="media/microduck-salto-platform.png" alt="Conceptual simulation view of Microduck jumping from a raised platform to a lower landing floor" width="900">
+
+<em>Conceptual illustration of the platform curriculum (not a successful policy
+rollout). The implementation and measured milestones are tracked in
+<a href="plan.md">plan.md</a>.</em>
+
+The first salto environment is
+`Mjlab-Salto-Platform-Flat-MicroDuck`; its backlash twin is
+`Mjlab-Salto-Platform-Flat-Backlash-MicroDuck`. The platform spans 0–0.8 m in
+the curriculum, while the reward stack requires airborne rotation, feet-first
+contact, upright posture, target height and a stable landing.
+
+Smoke-test the environment before a long run:
+
+```bash
+uv run train Mjlab-Salto-Platform-Flat-MicroDuck \
+  --env.scene.num-envs 64 --agent.max_iterations 5
+```
+
 ## Playground quickstart
 
 Requires Python 3.12, CUDA and `uv`. The first setup downloads the MuJoCo Warp
@@ -166,6 +193,7 @@ instead of locally (see [scripts/hf/README.md](scripts/hf/README.md)).
 | `Mjlab-GroundPick-{Flat,Rough}-MicroDuck` | flat/rough | Crouch and touch the ground with the mouth tip, return to stand |
 | `Mjlab-BallKick-Flat-MicroDuck` | flat | Kick a 70 mm / 15 g ball forward (actor is ball-blind) |
 | `Mjlab-Roulade-Flat-MicroDuck` | flat | Forward roll over the head, land back on the feet |
+| `Mjlab-Salto-Platform-Flat-MicroDuck` | raised platform | Front-salto curriculum: platform-assisted rotation, feet-first landing and stabilization |
 | `Mjlab-Velocity-Flat-MicroDuck-Rollers` | flat | Roller-skate velocity tracking (passive wheels under the feet) |
 | `Mjlab-Velocity-Swizzle-MicroDuck` | flat | Classic symmetric swizzle skating |
 | `Mjlab-RollerCrouch-Flat-MicroDuck` | flat | Crouch while gliding on rollers |
